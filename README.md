@@ -6,7 +6,7 @@ Creating the virtual environment:
 ```
 conda create -n vggt python=3.11 -y
 conda activate vggt
-pip install torch torchvision
+pip install torch torchvision scipy
 pip install git+https://github.com/facebookresearch/vggt.git
 
 // for viewing the 3d point map
