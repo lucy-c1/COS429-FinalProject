@@ -189,6 +189,17 @@ def save_cameras(path, extrinsic, intrinsic, centers):
     """
     np.savez(path, extrinsic=extrinsic, intrinsic=intrinsic, centers=centers)
 
+# save information about the predicted 3D point for each pixel, confidence, and image matrices as .npz file
+def save_frames(path, prediction, images, extrinsic, intrinsic):
+    depth = prediction["depth"].squeeze(0).float().cpu().numpy()      # (S, H, W, 1)
+    conf = prediction["depth_conf"].squeeze(0).float().cpu().numpy()  # (S, H, W)
+    
+    # points[i, v, u] = (x,y,z) of frame/image i, pixel (u,v)
+    points = unproject_depth_map_to_point_map(depth, extrinsic, intrinsic)  # (S, H, W, 3)
+    
+    # save to later get keypoints from
+    imgs = (images.permute(0, 2, 3, 1).float().cpu().numpy() * 255).astype(np.uint8)  # (S, H, W, 3)
+    np.savez(path, images=imgs, points=points.astype(np.float32), conf=conf)
 
 # ----------------------------------------------------------------------------------------------------
 
@@ -222,11 +233,16 @@ def main():
     cam_path = os.path.join(args.out, "cameras.npz")
     write_ply(ply_path, xyz, rgb)
     save_cameras(cam_path, extrinsic, intrinsic, centers)
+    
+    frames_path = os.path.join(args.out, "frames.npz")
+    save_frames(frames_path, pred, images, extrinsic, intrinsic)
 
     print(f"wrote {len(xyz):,} points -> {ply_path}")
     print(f"wrote camera poses -> {cam_path}")
     print("camera centers (arbitrary scale, first frame = origin):")
     print(np.round(centers, 3))
+    
+    print(f"wrote per-frame images/points/conf -> {frames_path}")
 
 
 if __name__ == "__main__":
