@@ -37,5 +37,44 @@ if len(sys.argv) > 2:
         geometries.append(s)
 
 
-#o3d.visualization.draw_geometries([pcd], window_name="VGGT point cloud")
-o3d.visualization.draw_geometries(geometries)
+MOVE_STEP = 0.02 # fraction of the scene size moved per key press
+TURN_STEP = 40   # rotation per key press, in "pixels of mouse drag"
+
+xyz = np.asarray(pcd.points)
+lo, hi = np.percentile(xyz, [5, 95], axis=0)
+step = MOVE_STEP * np.linalg.norm(hi - lo)
+
+vis = o3d.visualization.VisualizerWithKeyCallback()
+vis.create_window(window_name="VGGT point cloud")
+for g in geometries:
+    vis.add_geometry(g)
+
+
+def move(forward=0.0, right=0.0, up=0.0):
+    def callback(vis):
+        vis.get_view_control().camera_local_translate(forward * step, right * step, up * step)
+        return False
+    return callback
+
+
+def turn(x=0.0, y=0.0):
+    def callback(vis):
+        vis.get_view_control().rotate(x * TURN_STEP, y * TURN_STEP)
+        return False
+    return callback
+
+
+# GLFW key codes: arrows are 262 (right), 263 (left), 264 (down), 265 (up)
+keys = {
+    ord("W"): move(forward=1), ord("S"): move(forward=-1),
+    ord("D"): move(right=1),   ord("A"): move(right=-1),
+    ord("E"): move(up=1),      ord("Q"): move(up=-1),
+    263: turn(x=1),  262: turn(x=-1),
+    265: turn(y=1),  264: turn(y=-1),
+}
+for key, callback in keys.items():
+    vis.register_key_callback(key, callback)
+
+print("Keys: W/S forward/back, A/D left/right, E/Q up/down, arrows rotate, R reset, Esc quit")
+vis.run()
+vis.destroy_window()
