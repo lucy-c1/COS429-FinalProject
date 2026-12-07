@@ -53,7 +53,32 @@ class Measurements:
                 outliers.append(i)
         return outliers
 
-    # saves info to <path> (json file)
-    def save(self, path):
-        with open(path, "w") as f:
-            json.dump(dict(scale_m_per_unit=self.scale(), measurements=self.pairs), f, indent=2)
+# ----------------------------------------------------------------------------------------------------
+
+    # saves info to <json_path> (json file)
+    def save(self, json_path):
+        with open(json_path, "w") as f:
+            json.dump(
+                dict(
+                    scale_m_per_unit=self.scale(),
+                    measurements=self.pairs
+                ), f, indent=2
+            )
+
+    # returns a Measurements object with the information from <json_path>
+    # usage: m = Measurements.load(json_path) 
+    @classmethod
+    def load(cls, json_path):
+        with open(json_path) as f:
+            data = json.load(f)
+        m = cls()
+        m.pairs = data["measurements"]
+        return m
+
+# ----------------------------------------------------------------------------------------------------
+
+def main():
+    pass
+
+if __name__ == "__main__":
+    main()
