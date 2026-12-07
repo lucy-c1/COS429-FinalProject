@@ -51,6 +51,7 @@ class Measurements:
         for i, p in enumerate(self.pairs):
             if abs( (p["ratio"] / scale) - 1 ) > OUTLIER:
                 outliers.append(i)
+        return outliers
 
     # saves info to <path> (json file)
     def save(self, path):
