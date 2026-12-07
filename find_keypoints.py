@@ -5,7 +5,7 @@ Reads the frames.npz written by run_vggt.py, so VGGT doesn't need to rerun.
 
 Usage:
     python find_keypoints.py scene/output
-    python find_keypoints.py scene/output --detectors corners sift aliked --top_k 40
+    python find_keypoints.py scene/output --detectors sift corners --top_k 40
 
 Writes, into the same folder:
     keypoints.npz   candidate points + a downsampled cloud (open with label_distances.py)
@@ -14,12 +14,12 @@ Writes, into the same folder:
     
 Args:
 out_dir - folder written by run_vggt.py (contains frames.npz)
---detectors - WIP
+--detectors - the detection methods to use
 --max_kp - max keypoints per detector per frame
 --conf_pct - drop keypoints on pixels below this depth-confidence percentile
---radius_frac - keypoints closer than this (x scene size) in 3D count as the same point
+--radius_frac - keypoints closer than this (* scene size) in 3D count as the same point
 --min_views - min frames a point must be detected in
---nms_frac - min spacing between kept points (x scene size)
+--nms_frac - min spacing between kept points (* scene size)
 --top_k - how many points to keep
 
 """
@@ -32,15 +32,15 @@ import numpy as np
 
 from scipy.spatial import cKDTree # KD tree help with finding nearby points
 from scipy.sparse import coo_matrix # make graph to pass into connected_components
-from scipy.sparse.csgraph import connected_components # figure out clusters of detected points --> scored keypoint 
+from scipy.sparse.csgraph import connected_components # figure out clusters of detected points -> scored keypoint 
 
 # ----------------------------------------------------------------------------------------------------
 
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("out_dir", help="folder written by run_vggt.py (contains frames.npz)")
-    p.add_argument("--detectors", nargs="+", default=["sift"],
-                   choices=["corners", "sift"],
+    p.add_argument("--detectors", nargs="+", default=["sift", "corners"],
+                   choices=["sift", "corners"],
                    help="2D detectors to run on every frame; results are pooled")
     p.add_argument("--max_kp", type=int, default=1000, help="max keypoints per detector per frame")
     p.add_argument("--conf_pct", type=float, default=30,
@@ -70,23 +70,31 @@ def detect_sift(img, max_kp):
     
     return kp, sc / (sc.max() + 1e-8) # scale down to range [0,1]
 
-# WIP
+# Shi-Tomasi corner detection (Good Features to Track 1994) 
+# returns N keypoints (u,v) pixel coords and N scores for how strong a point response is (higher brightness change in all directions)
 def detect_corners(img, max_kp):
-    """Shi-Tomasi corners, refined to sub-pixel. Best for sharp geometric corners."""
     gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
     pts = cv2.goodFeaturesToTrack(gray, maxCorners=max_kp, qualityLevel=0.01, minDistance=5)
+    # pts shape (N, 1, 2)	
     if pts is None:
         return np.zeros((0, 2), np.float32), np.zeros(0, np.float32)
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.01)
-    pts = cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), criteria) # nudge to exact corner tip
+    
+    # max steps 30, tolerance 0.01
+    criteria = (cv2.TERM_CRITERIA_MAX_ITER + cv2.TERM_CRITERIA_EPS, 30, 0.01)
+    pts = cv2.cornerSubPix(gray, pts, (5, 5), (-1, -1), criteria) # step to exact corner tip
+    
     kp = pts.reshape(-1, 2)
 
-    # corner strength = smaller eigenvalue of the local gradient matrix (big = strong corner)
-    strength = cv2.cornerMinEigenVal(gray, 3)
+    # corner strength = smaller eigenvalue of the local gradient matrix (larger -> stronger corner)
+    # using 3x3 window, measure how brightness change, sum into 2x2 matrix, then get eigenvalue
+    strength = cv2.cornerMinEigenVal(gray, 3) 
+    
     H, W = gray.shape
+    # get approx pixels of keypoints
     u = np.clip(np.round(kp[:, 0]).astype(int), 0, W - 1)
     v = np.clip(np.round(kp[:, 1]).astype(int), 0, H - 1)
     sc = strength[v, u]
+    
     return kp, sc / (sc.max() + 1e-8)
 
 # map str argument to function 
@@ -94,7 +102,6 @@ DETECTORS = {
     "sift": detect_sift,
     "corners": detect_corners,
 }
-# NOTE: We may end up not using other keypoint detection methods. If so, this section can be simplified
 
 # ----------------------------------------------------------------------------------------------------
 
@@ -148,7 +155,7 @@ def scene_size(xyz):
 # Filter the keypoints, keep the best
 
 # link every pair of keypoints closer than eps in 3D
-# --> each connected group = one candidate point
+# -> each connected group = one candidate point
 # returns group label per keypoint
 def group_keypoints(xyz, eps):
     n = len(xyz)
