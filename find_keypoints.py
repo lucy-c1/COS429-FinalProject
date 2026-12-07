@@ -187,14 +187,14 @@ def score_groups(obs, labels, eps, min_views):
         """
         intuition of score:
         -- multiplying instead of summing so all factors are able to bring down score if poor
-            -- therefore, factors should be withing a reasonable range (for example, factor = 0 would bring entire score to 0)
+            -- therefore, factors should be within a reasonable range (for example, factor = 0 would bring entire score to 0)
         -- depth confidence: should be main deciding factor of score 
         -- ln(n_views): more views is better but 10 frames vs 11 frames shouldn't be major difference
         -- 0.5*(detection strength)+0.5: keypoint should be distinct but it's more important for the depth to be correct
             -- range [0.5, 1]
         -- 1/(1+(spread/eps)): (spread/eps) measures how much cluster is spread relative to established neighbor radius
             -- higher spread -> lower score
-            -- range (0.5, 1] <- posible for spread > eps since eps is just radius for detecting neighbor and group can exceed eps
+            -- range (0, 1] <- posible for spread > eps since eps is just radius for detecting neighbor and group can exceed eps
         """
         
         groups.append(
