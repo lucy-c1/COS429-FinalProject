@@ -1,8 +1,6 @@
 # This class contains functions for storing and managing distances between pairs of keypoints
 
-
 import json
-
 import numpy as np
 
 OUTLIER = 0.10 # flag measurements where scale differs from median by more than 10%
@@ -37,7 +35,7 @@ class Measurements:
     # get scale of the environment (scale = median(meters / unit))
     # return None if empty
     # ^ NOTE: should it return None or something else?
-    def scale(self):
+    def get_scale(self):
         # taking median so that it can be robust to a bad measurement
         if not self.pairs:
             return None
@@ -45,7 +43,7 @@ class Measurements:
         return float(np.median([p["ratio"] for p in self.pairs]))
     
     # return list of INDEXES of outlier pairs
-    def outliers(self):
+    def get_outliers(self):
         scale = self.scale()
         outliers = []
         for i, p in enumerate(self.pairs):
