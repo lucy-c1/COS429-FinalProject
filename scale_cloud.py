@@ -20,7 +20,8 @@ you also know: the panel shows the distance between them in meters. If it looks 
 Writes (in the same folder):
     points_metric.ply      point cloud in meters
     cameras_metric.npz     cameras in meters
-    scale.npz              the scale factor, so later steps can reuse it
+    measurements.json      the scale factor, plus the measured pair it came from: the two points
+                           (keypoint numbers and 3D positions), their real and cloud distances
 
 The window is the CloudViewer from view_ply.py; this file adds the side panel and the picking.
 """
@@ -34,6 +35,7 @@ import numpy as np
 import open3d as o3d
 import open3d.visualization.gui as gui
 
+from measurements import Measurements
 from view_ply import CloudViewer
 
 SNAP_RADIUS = 2.0 # a click within this many ball radii of a keypoint (on screen) selects it
@@ -63,15 +65,19 @@ def scale_cameras(cams, scale):
     return extrinsic, intrinsic, centers
 
 
-def save_scaled(out_dir, pcd, kps, picks, real_dist, scale):
-    """Write everything out in meters, using a scale already computed from the two picks."""
+def save_scaled(out_dir, pcd, kps, picks, references):
+    """Write everything out in meters, using the scale from the measured reference pair.
+
+    picks: the two picked (3D position, keypoint number or -1); references: the Measurements holding that pair.
+    """
+    scale = references.scale()
     (a, kp_a), (b, kp_b) = picks
     for name, pt, k in [("A", a, kp_a), ("B", b, kp_b)]:
         source = f"keypoint #{k}" if k >= 0 else "your own point"
         print(f"point {name}: {np.round(pt, 4)}  ({source})")
 
     # scale point cloud (scaling around the origin = first camera, which is fine)
-    written = ["points_metric.ply", "cameras_metric.npz", "scale.npz"]
+    written = ["points_metric.ply", "cameras_metric.npz", "measurements.json"]
     metric = o3d.geometry.PointCloud(pcd)
     metric.points = o3d.utility.Vector3dVector(np.asarray(pcd.points) * scale)
     o3d.io.write_point_cloud(os.path.join(out_dir, "points_metric.ply"), metric)
@@ -82,11 +88,9 @@ def save_scaled(out_dir, pcd, kps, picks, real_dist, scale):
     np.savez(os.path.join(out_dir, "cameras_metric.npz"),
              extrinsic=extrinsic, intrinsic=intrinsic, centers=centers)
 
-    # save the scale factor itself, plus what it was measured from
-    np.savez(os.path.join(out_dir, "scale.npz"),
-             scale=scale, real_dist=real_dist,
-             picked_xyz=np.array([a, b]), # the two points, in unscaled VGGT units
-             picked_keypoints=np.array([kp_a, kp_b])) # keypoint numbers, -1 = own point
+    # save the scale factor itself, plus the pair it was measured from: keypoint numbers (-1 = own point),
+    # 3D positions in unscaled VGGT units, real and cloud distances
+    references.save(os.path.join(out_dir, "measurements.json"))
 
     print(f"wrote {', '.join(written)} to {out_dir}")
 
@@ -101,8 +105,9 @@ class ScalePicker(CloudViewer):
         self.out_dir = out_dir
         self.picks = [] # up to 2 entries of (3D position in VGGT units, keypoint number or -1)
         self.labels = [] # the "A" / "B" labels drawn in the 3D view
-        self.scale = None # set once the user applies the scale; cleared again if the picks or distance change
-        self.applied_dist = None # the real distance that self.scale was computed from
+        # the measured reference pair the scale comes from: filled when the user applies the scale,
+        # emptied again if the picks or the distance change
+        self.references = Measurements()
         self.saved = False # set once the user saves
         self.measure = [] # up to 2 positions (VGGT units) picked after applying, to check the scale
         self.measure_labels = [] # the "M1" / "M2" labels drawn in the 3D view
@@ -116,6 +121,12 @@ class ScalePicker(CloudViewer):
         self.build_panel()
         self.window.add_child(self.panel)
         self.refresh()
+
+    # sync self.scale with self.references.scale()
+    @property
+    def scale(self):
+        """Meters per VGGT unit from the reference pair, or None until the scale is applied."""
+        return self.references.scale()
 
     # ----------------------------------------------------------------------------------------------------
 
@@ -165,7 +176,7 @@ class ScalePicker(CloudViewer):
         self.panel.add_fixed(em)
 
         # measure tool: a second, independent distance to compare against a tape measure
-        self.panel.add_child(gui.Label("4. Check it: measure something else"))
+        self.panel.add_child(gui.Label("4. Check"))
         self.panel.add_child(gui.Label("Shift + left click 2 more points\nwhose real distance you know."))
         self.measure_label = gui.Label("")
         self.measure_label.text_color = gui.Color(*MEASURE_COLOR)
@@ -328,7 +339,7 @@ class ScalePicker(CloudViewer):
         # add to picks array, mark it in the 3D view, and update the panel
         i = len(self.picks)
         self.picks.append((position, kp)) # kp is -1 if clicked on own point
-        self.scale = None
+        self.references = Measurements()
         self.add_ball(f"pick_{i}", shown, 1.5 * self.radius, PICK_COLORS[i]) # a ball slightly bigger than a keypoint ball, so it also wraps a picked keypoint
         self.labels.append(self.widget.add_3d_label(shown, PICK_NAMES[i]))
         self.refresh()
@@ -361,7 +372,7 @@ class ScalePicker(CloudViewer):
             
     def remove_pick_point(self):
         self.picks.pop()
-        self.scale = None # the applied scale no longer matches the picks
+        self.references = Measurements() # the applied scale no longer matches the picks
         self.widget.scene.remove_geometry(f"pick_{len(self.picks)}")
         self.widget.remove_3d_label(self.labels.pop())
 
@@ -383,20 +394,26 @@ class ScalePicker(CloudViewer):
             return self.refresh("Pick 2 points first.")
         if real_dist <= 0:
             return self.refresh("Type the real distance first.")
-        self.scale = compute_scale(self.picks[0][0], self.picks[1][0], real_dist)
-        self.applied_dist = real_dist
+
+        # one reference pair: its keypoint numbers (-1 = own point), real distance and cloud distance
+        (a, kp_a), (b, kp_b) = self.picks
+        cloud_dist = float(np.linalg.norm(a - b)) # distance in VGGT's arbitrary units
+        self.references = Measurements()
+        self.references.add(kp_a, kp_b, real_dist, cloud_dist, a, b)
+        print(f"cloud distance: {cloud_dist:.4f} units  ->  real distance: {real_dist:.4f} m")
+        print(f"scale factor: {self.scale:.4f} m per unit")
         self.refresh("Scale applied. Check it with a\nmeasurement, or press Save.")
 
     def on_dist_changed(self, value):
         # a scale already on screen was computed from the old distance: make the user apply again
-        if self.scale is not None and value != self.applied_dist:
-            self.scale = None
+        if self.scale is not None and value != self.references.get_pairs()[0]["real"]:
+            self.references = Measurements()
             self.refresh("Distance changed. Apply the scale again.")
 
     def save(self):
         if self.scale is None:
             return self.refresh("Apply the scale first.")
-        save_scaled(self.out_dir, self.pcd, self.kps, self.picks, self.applied_dist, self.scale)
+        save_scaled(self.out_dir, self.pcd, self.kps, self.picks, self.references)
         self.saved = True
         self.refresh(f"Saved to {self.out_dir}.\nYou can close the window.")
 
