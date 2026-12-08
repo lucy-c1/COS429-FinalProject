@@ -23,7 +23,8 @@ Writes (in the same folder):
     measurements.json      the scale factor, plus the measured pair it came from: the two points
                            (keypoint numbers and 3D positions), their real and cloud distances
 
-The window is the CloudViewer from view_ply.py; this file adds the side panel and the picking.
+The window is the CloudViewer from view_ply.py, which also works out what was clicked;
+this file adds the side panel and decides what to do with each pick.
 """
 
 # ----------------------------------------------------------------------------------------------------
@@ -36,10 +37,7 @@ import open3d as o3d
 import open3d.visualization.gui as gui
 
 from measurements import Measurements
-from view_ply import CloudViewer
-
-SNAP_RADIUS = 2.0 # a click within this many ball radii of a keypoint (on screen) selects it
-CLICK_SLACK = 8 # how many pixels a click may miss a point / keypoint by and still count
+from view_ply import CloudViewer, PickedPoints
 
 PICK_NAMES = ["A", "B"]
 PICK_COLORS = [[0.1, 0.4, 1.0], [0.0, 0.7, 0.3]] # A = blue, B = green
@@ -103,14 +101,14 @@ class ScalePicker(CloudViewer):
     def __init__(self, out_dir, pcd, kps):
         super().__init__(pcd, kps, title="Scale the cloud")
         self.out_dir = out_dir
-        self.picks = [] # up to 2 entries of (3D position in VGGT units, keypoint number or -1)
-        self.labels = [] # the "A" / "B" labels drawn in the 3D view
+        # the 2 reference points A and B: entries of (3D position in VGGT units, keypoint number or -1)
+        self.picks = PickedPoints(self, "pick", PICK_NAMES, PICK_COLORS)
         # the measured reference pair the scale comes from: filled when the user applies the scale,
         # emptied again if the picks or the distance change
         self.references = Measurements()
         self.saved = False # set once the user saves
-        self.measure = [] # up to 2 positions (VGGT units) picked after applying, to check the scale
-        self.measure_labels = [] # the "M1" / "M2" labels drawn in the 3D view
+        # the 2 points M1 and M2 picked after applying, to check the scale
+        self.measure = PickedPoints(self, "measure", MEASURE_NAMES, [MEASURE_COLOR, MEASURE_COLOR])
 
         # rough size of the cloud per axis (ignoring the outermost 1% of points), to show in meters later
         lo, hi = np.percentile(self.xyz, [1, 99], axis=0)
@@ -119,7 +117,6 @@ class ScalePicker(CloudViewer):
         self.widget.set_on_mouse(self.on_mouse) # callback that runs for every mouse event over it:
                                                 # ex: button presses, releases, drags, etc...
         self.build_panel()
-        self.window.add_child(self.panel)
         self.refresh()
 
     # sync self.scale with self.references.scale()
@@ -131,9 +128,7 @@ class ScalePicker(CloudViewer):
     # ----------------------------------------------------------------------------------------------------
 
     def build_panel(self):
-        # panel = gui.Vert, a layout widget that hold other widgets and stack them vertically
-        em = self.window.theme.font_size
-        self.panel = gui.Vert(0.5 * em, gui.Margins(em, em, em, em)) # gui.Vert(gap between children, margins)
+        em = self.add_side_panel() # empty self.panel on the right of the 3D view (see CloudViewer). em = font size
 
         self.panel.add_child(gui.Label("1. Pick 2 points"))
         self.panel.add_child(gui.Label("Shift + left click on the cloud. Click on or near a numbered ball to use that keypoint.\n"
@@ -199,28 +194,16 @@ class ScalePicker(CloudViewer):
         self.undo_button.set_on_clicked(self.undo)
         self.panel.add_child(self.undo_button)
 
-    def on_layout(self, context):
-        # 3D view on the left, panel on the right
-        r = self.window.content_rect
-        width = 20 * self.window.theme.font_size
-        self.widget.frame = gui.Rect(r.x, r.y, r.width - width, r.height)
-        self.panel.frame = gui.Rect(r.get_right() - width, r.y, width, r.height)
-
     def refresh(self, status=""):
         # update the panel text to match the current picks
         
         # step 1 pick labels
         for i, label in enumerate(self.pick_labels):
-            if i < len(self.picks):
-                _, k = self.picks[i]
-                label.text = f"Point {PICK_NAMES[i]}: " + (f"keypoint #{k}" if k >= 0 else "your own point")
-            else:
-                label.text = f"Point {PICK_NAMES[i]}: not picked yet"
+            label.text = f"Point {PICK_NAMES[i]}: {self.picks.describe(i)}" # keypoint #, your own point, or not picked yet
                 
         # step 1 case after 2 picks, distance in cloud
         if len(self.picks) == 2:
-            dist = np.linalg.norm(self.picks[0][0] - self.picks[1][0])
-            self.cloud_dist_label.text = f"Distance in the cloud: {dist:.4f} units"
+            self.cloud_dist_label.text = f"Distance in the cloud: {self.picks.distance():.4f} units"
         else:
             self.cloud_dist_label.text = "Distance in the cloud: -"
             
@@ -233,7 +216,7 @@ class ScalePicker(CloudViewer):
         elif len(self.measure) < 2: # need more measurement points
             self.measure_label.text = f"Measured: pick {2 - len(self.measure)} more point(s)"
         else: # have the 2 measurement points
-            meters = np.linalg.norm(self.measure[0] - self.measure[1]) * self.scale
+            meters = self.measure.distance() * self.scale
             self.measure_label.text = f"Measured M1 to M2: {meters:.3f} m"
             
         # scale sanity check
@@ -253,138 +236,60 @@ class ScalePicker(CloudViewer):
         # status line at the bottom of the panel
         self.status.text = status
         
-        self.window.set_needs_layout() # recompute layout
-        self.window.post_redraw() # repaint
+        self.redraw() # recompute layout and repaint (see CloudViewer)
 
     # ----------------------------------------------------------------------------------------------------
 
-    def on_mouse(self, event):
-        # shift is reserved for picking, everything else moves the camera as usual
-        if not event.is_modifier_down(gui.KeyModifier.SHIFT):
-            return gui.Widget.EventCallbackResult.IGNORED
-        if event.type == gui.MouseEvent.Type.BUTTON_DOWN and event.is_button_down(gui.MouseButton.LEFT):
-            self.pick_at(event.x - self.widget.frame.x, event.y - self.widget.frame.y)
-        return gui.Widget.EventCallbackResult.CONSUMED
-
-    # generated by claude
-    def project(self, points):
-        # click gives you a 2D pixel position, but the data is 3D points
-        # project converts every 3D point into a pixel position, and then pick_at can check which
-        # points landed near the click
-        camera = self.widget.scene.camera
-        to_clip = camera.get_projection_matrix() @ camera.get_view_matrix()
-        clip = np.c_[points, np.ones(len(points))] @ to_clip.T
-        depth = clip[:, 3]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            ndc = clip[:, :2] / depth[:, None] # -1..1 across the view, y up
-        frame = self.widget.frame
-        pixels = np.c_[(ndc[:, 0] + 1) / 2 * frame.width, (1 - ndc[:, 1]) / 2 * frame.height]
-        return pixels, depth
-
-    # generated by claude
-    def pick_at(self, x, y):
-        """Pick what is drawn at pixel (x, y) of the 3D view: a keypoint if one is close, else the cloud."""
-        slack = CLICK_SLACK * self.window.scaling
-        click = np.array([x, y])
-
-        # cloud: of the points drawn near the click, take the front ones, then the closest to the click
-        cloud_i = None
-        pixels, depth = self.project(self.show_xyz)
-        off = np.linalg.norm(pixels - click, axis=1)
-        near = np.flatnonzero((depth > 0) & (off <= slack))
-        if len(near):
-            front = near[depth[near] <= 1.1 * depth[near].min()]
-            cloud_i = front[np.argmin(off[front])]
-
-        # keypoints: anywhere on the ball (plus some slack) counts, unless it is hidden behind the cloud
-        kp = -1
-        if len(self.show_kp):
-            pixels, kp_depth = self.project(self.show_kp)
-            off = np.linalg.norm(pixels - click, axis=1)
-            zoom = abs(self.widget.scene.camera.get_projection_matrix()[1, 1])
-            with np.errstate(divide="ignore", invalid="ignore"):
-                ball_pixels = self.radius * zoom / kp_depth * self.widget.frame.height / 2
-            ok = (kp_depth > 0) & (off <= SNAP_RADIUS * ball_pixels + slack)
-            if cloud_i is not None:
-                ok &= kp_depth <= 1.1 * depth[cloud_i]
-            if ok.any():
-                kp = int(np.flatnonzero(ok)[np.argmin(off[ok])])
-
-        self.add_pick(kp, cloud_i)
-
     def add_pick(self, kp, cloud_i):
-        # record a pick: keypoint number kp (-1 = none), else cloud point index cloud_i (None = none)
-        if kp < 0 and cloud_i is None:
-            return self.refresh("Nothing there. Click on the cloud.")
+        # called by CloudViewer for every shift + left click
+        # kp: keypoint number (-1 = none). cloud_i: cloud point index (None = none)
 
         # position: original VGGT coords, the 3d points map
         # shown: display coords since y, z is flipped
-        if kp >= 0:
-            position, shown = self.kp_xyz[kp], self.show_kp[kp]
-        else:
-            position, shown = self.xyz[cloud_i], self.show_xyz[cloud_i]
+        position, shown = self.pick_position(kp, cloud_i)
+        if position is None:
+            return self.refresh("Nothing there. Click on the cloud.")
 
         # case: picks are measurement picks since scale is already applied
         if self.scale is not None:
-            return self.add_measure_point(position, shown)
+            return self.add_measure_point(position, shown, kp)
         
         # case: trying to add more than 2 points when scale has not been applied
         if len(self.picks) == 2:
             return self.refresh("Already 2 points. Apply the scale, or undo to change one.")
 
         # case: same scale point chosen
-        if self.picks and np.array_equal(self.picks[0][0], position):
+        if self.picks.contains(position):
             return self.refresh("That is the same point as A. Pick a different one.")
 
-        # add to picks array, mark it in the 3D view, and update the panel
-        i = len(self.picks)
-        self.picks.append((position, kp)) # kp is -1 if clicked on own point
+        # add to picks, mark it in the 3D view, and update the panel
+        self.picks.add(position, shown, kp) # kp is -1 if clicked on own point
         self.references = Measurements()
-        self.add_ball(f"pick_{i}", shown, 1.5 * self.radius, PICK_COLORS[i]) # a ball slightly bigger than a keypoint ball, so it also wraps a picked keypoint
-        self.labels.append(self.widget.add_3d_label(shown, PICK_NAMES[i]))
         self.refresh()
 
-    def add_measure_point(self, position, shown):
+    def add_measure_point(self, position, shown, kp):
         # record a measurement pick
         if len(self.measure) == 2: # a third click starts a new measurement
-            self.clear_measure()
-        if self.measure and np.array_equal(self.measure[0], position):
+            self.measure.clear()
+        if self.measure.contains(position):
             return self.refresh("That is the same point as M1. Pick a different one.")
         
-        # add to picks array, mark it in the 3D view, and update the panel with meter measurements
-        i = len(self.measure)
-        self.measure.append(position)
-        self.add_ball(f"measure_{i}", shown, 1.5 * self.radius, MEASURE_COLOR)
-        self.measure_labels.append(self.widget.add_3d_label(shown, MEASURE_NAMES[i]))
+        # add to measure points, mark it in the 3D view, and update the panel with meter measurements
+        self.measure.add(position, shown, kp)
         if len(self.measure) == 2:
-            meters = np.linalg.norm(self.measure[0] - self.measure[1]) * self.scale
-            print(f"measured M1 to M2: {meters:.4f} m")
+            print(f"measured M1 to M2: {self.measure.distance() * self.scale:.4f} m")
         self.refresh()
-
-    def remove_measure_point(self):
-        self.measure.pop()
-        self.widget.scene.remove_geometry(f"measure_{len(self.measure)}")
-        self.widget.remove_3d_label(self.measure_labels.pop())
-
-    def clear_measure(self):
-        while self.measure:
-            self.remove_measure_point()
-            
-    def remove_pick_point(self):
-        self.picks.pop()
-        self.references = Measurements() # the applied scale no longer matches the picks
-        self.widget.scene.remove_geometry(f"pick_{len(self.picks)}")
-        self.widget.remove_3d_label(self.labels.pop())
 
     def undo(self):
         if self.measure: # measurement picks come last, so they are undone first
-            self.remove_measure_point()
+            self.measure.remove_last()
             return self.refresh()
         
         if not self.picks:
             return
         
-        self.remove_pick_point()
+        self.picks.remove_last()
+        self.references = Measurements() # the applied scale no longer matches the picks
         self.refresh()
 
     def apply(self):
@@ -413,7 +318,7 @@ class ScalePicker(CloudViewer):
     def save(self):
         if self.scale is None:
             return self.refresh("Apply the scale first.")
-        save_scaled(self.out_dir, self.pcd, self.kps, self.picks, self.references)
+        save_scaled(self.out_dir, self.pcd, self.kps, self.picks.points, self.references)
         self.saved = True
         self.refresh(f"Saved to {self.out_dir}.\nYou can close the window.")
 
