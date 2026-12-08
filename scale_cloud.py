@@ -68,7 +68,7 @@ def save_scaled(out_dir, pcd, kps, picks, references):
 
     picks: the two picked (3D position, keypoint number or -1); references: the Measurements holding that pair.
     """
-    scale = references.scale()
+    scale = references.get_scale()
     (a, kp_a), (b, kp_b) = picks
     for name, pt, k in [("A", a, kp_a), ("B", b, kp_b)]:
         source = f"keypoint #{k}" if k >= 0 else "your own point"
@@ -119,11 +119,11 @@ class ScalePicker(CloudViewer):
         self.build_panel()
         self.refresh()
 
-    # sync self.scale with self.references.scale()
+    # sync self.scale with self.references.get_scale()
     @property
     def scale(self):
         """Meters per VGGT unit from the reference pair, or None until the scale is applied."""
-        return self.references.scale()
+        return self.references.get_scale()
 
     # ----------------------------------------------------------------------------------------------------
 

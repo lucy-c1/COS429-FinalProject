@@ -66,7 +66,7 @@ class Measurements:
     
     # return list of INDEXES of outlier pairs
     def get_outliers(self):
-        scale = self.scale()
+        scale = self.get_scale()
         outliers = []
         for i, p in enumerate(self.pairs):
             if abs( (p["ratio"] / scale) - 1 ) > OUTLIER:
@@ -80,7 +80,7 @@ class Measurements:
         with open(json_path, "w") as f:
             json.dump(
                 dict(
-                    scale_m_per_unit=self.scale(),
+                    scale_m_per_unit=self.get_scale(),
                     measurements=self.pairs
                 ), f, indent=2
             )
