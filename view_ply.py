@@ -227,7 +227,7 @@ class CloudViewer:
         # material: unlit line, so the whole line is exactly `color`
         mat = rendering.MaterialRecord()
         mat.shader = "unlitLine"
-        mat.line_width = 3 * self.window.scaling # in pixels
+        mat.line_width = 10 * self.window.scaling # in pixels
         mat.base_color = [*color, 1.0]
 
         # add line to scene
