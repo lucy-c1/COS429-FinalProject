@@ -37,10 +37,11 @@ import open3d as o3d
 import open3d.visualization.gui as gui
 
 from measurements import Measurements
-from view_ply import CloudViewer, PickedPoints
+from view_ply import CloudViewer, PickedPoints, FLIP
 
 PICK_NAMES = ["A", "B"]
 PICK_COLORS = [[0.1, 0.4, 1.0], [0.0, 0.7, 0.3]] # A = blue, B = green
+PAIR_COLOR = [1.0, 0.6, 0.2] # measurements already added are drawn as orange lines
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -104,6 +105,7 @@ class ScalePicker(CloudViewer):
         self.picks = PickedPoints(self, "pick", PICK_NAMES, PICK_COLORS)
         # every measurement added so far. The scale is the median over them (see measurements.py)
         self.references = Measurements()
+        self.pair_labels = [] # the "1", "2", ... labels drawn in the 3D view, one per measurement
         self.saved = False # set once the user saves
 
         # rough size of the cloud per axis (ignoring the outermost 1% of points), to show in meters later
@@ -246,6 +248,20 @@ class ScalePicker(CloudViewer):
         
         self.redraw() # recompute layout and repaint (see CloudViewer)
 
+    def draw_measurements(self):
+        # draw every measurement as a numbered line between its 2 points. Called after one is added or
+        # removed: it wipes the old lines and draws them all again, so the numbers always match the list
+        for i in range(len(self.pair_labels)):
+            self.widget.scene.remove_geometry(f"measurement_{i}")
+        for label in self.pair_labels:
+            self.widget.remove_3d_label(label)
+        self.pair_labels = []
+
+        for i, p in enumerate(self.references.get_pairs()):
+            ends = np.array([p["a_xyz"], p["b_xyz"]]) * FLIP # display coords, since y and z are flipped
+            self.add_line(f"measurement_{i}", ends[0], ends[1], PAIR_COLOR)
+            self.pair_labels.append(self.widget.add_3d_label(ends.mean(axis=0), str(i + 1))) # number at the middle
+
     # ----------------------------------------------------------------------------------------------------
 
     def add_pick(self, kp, cloud_i):
@@ -294,6 +310,7 @@ class ScalePicker(CloudViewer):
         # ready for the next pair: clear A and B and the distance box
         self.picks.clear()
         self.real_dist.double_value = 0
+        self.draw_measurements()
         self.refresh("Measurement added. Pick 2 more\npoints to add another, or Save.")
 
     def remove_measurement(self):
@@ -302,6 +319,7 @@ class ScalePicker(CloudViewer):
         if not 0 <= i < len(self.references.get_pairs()):
             return self.refresh("Click a measurement in the list first.")
         self.references.remove(i)
+        self.draw_measurements()
         self.refresh(f"Removed measurement {i + 1}.")
 
     def save(self):
