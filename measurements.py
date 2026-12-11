@@ -64,10 +64,12 @@ class Measurements:
 
         return float(np.median([p["ratio"] for p in self.pairs]))
     
-    # return list of INDEXES of outlier pairs
+    # return list of INDEXES of outlier pairs (empty list if there are no pairs)
     def get_outliers(self):
         scale = self.get_scale()
         outliers = []
+        if scale is None:
+            return outliers
         for i, p in enumerate(self.pairs):
             if abs( (p["ratio"] / scale) - 1 ) > OUTLIER:
                 outliers.append(i)
