@@ -41,8 +41,6 @@ from view_ply import CloudViewer, PickedPoints
 
 PICK_NAMES = ["A", "B"]
 PICK_COLORS = [[0.1, 0.4, 1.0], [0.0, 0.7, 0.3]] # A = blue, B = green
-MEASURE_NAMES = ["M1", "M2"] # the 2 points measured to check the scale
-MEASURE_COLOR = [0.6, 0.2, 0.8] # test scale spheres is purple
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -63,16 +61,17 @@ def scale_cameras(cams, scale):
     return extrinsic, intrinsic, centers
 
 
-def save_scaled(out_dir, pcd, kps, picks, references):
-    """Write everything out in meters, using the scale from the measured reference pair.
+def point_name(kp):
+    # short name of a measured point: its keypoint number, or "own" for your own point
+    return f"kp{kp}" if kp >= 0 else "own"
 
-    picks: the two picked (3D position, keypoint number or -1); references: the Measurements holding that pair.
+
+def save_scaled(out_dir, pcd, references):
+    """Write everything out in meters, using the scale from the measured pairs.
+
+    references: the Measurements holding every pair. Its get_scale() is the median over the pairs.
     """
     scale = references.get_scale()
-    (a, kp_a), (b, kp_b) = picks
-    for name, pt, k in [("A", a, kp_a), ("B", b, kp_b)]:
-        source = f"keypoint #{k}" if k >= 0 else "your own point"
-        print(f"point {name}: {np.round(pt, 4)}  ({source})")
 
     # scale point cloud (scaling around the origin = first camera, which is fine)
     written = ["points_metric.ply", "cameras_metric.npz", "measurements.json"]
@@ -86,7 +85,7 @@ def save_scaled(out_dir, pcd, kps, picks, references):
     np.savez(os.path.join(out_dir, "cameras_metric.npz"),
              extrinsic=extrinsic, intrinsic=intrinsic, centers=centers)
 
-    # save the scale factor itself, plus the pair it was measured from: keypoint numbers (-1 = own point),
+    # save the scale factor itself, plus the pairs it was measured from: keypoint numbers (-1 = own point),
     # 3D positions in unscaled VGGT units, real and cloud distances
     references.save(os.path.join(out_dir, "measurements.json"))
 
@@ -101,14 +100,11 @@ class ScalePicker(CloudViewer):
     def __init__(self, out_dir, pcd, kps):
         super().__init__(pcd, kps, title="Scale the cloud")
         self.out_dir = out_dir
-        # the 2 reference points A and B: entries of (3D position in VGGT units, keypoint number or -1)
+        # the 2 points A and B being picked right now: entries of (3D position in VGGT units, keypoint number or -1)
         self.picks = PickedPoints(self, "pick", PICK_NAMES, PICK_COLORS)
-        # the measured reference pair the scale comes from: filled when the user applies the scale,
-        # emptied again if the picks or the distance change
+        # every measurement added so far. The scale is the median over them (see measurements.py)
         self.references = Measurements()
         self.saved = False # set once the user saves
-        # the 2 points M1 and M2 picked after applying, to check the scale
-        self.measure = PickedPoints(self, "measure", MEASURE_NAMES, [MEASURE_COLOR, MEASURE_COLOR])
 
         # rough size of the cloud per axis (ignoring the outermost 1% of points), to show in meters later
         lo, hi = np.percentile(self.xyz, [1, 99], axis=0)
@@ -122,7 +118,7 @@ class ScalePicker(CloudViewer):
     # sync self.scale with self.references.get_scale()
     @property
     def scale(self):
-        """Meters per VGGT unit from the reference pair, or None until the scale is applied."""
+        """Meters per VGGT unit: the median over the measurements, or None until the scale is applied."""
         return self.references.get_scale()
 
     # ----------------------------------------------------------------------------------------------------
@@ -153,34 +149,25 @@ class ScalePicker(CloudViewer):
         self.real_dist = gui.NumberEdit(gui.NumberEdit.DOUBLE)
         self.real_dist.set_limits(0, 1000)
         self.real_dist.decimal_precision = 3
-        self.real_dist.set_on_value_changed(self.on_dist_changed) # callback runs when the distance input changes
         row.add_child(self.real_dist)
         row.add_child(gui.Label("meters"))
         self.panel.add_child(row)
+        # adds the pair to the measurements, and clears A and B for the next pair
+        self.add_button = gui.Button("Add measurement")
+        self.add_button.set_on_clicked(self.add_measurement) # callback runs when add measurement button is clicked
+        self.panel.add_child(self.add_button)
 
         self.panel.add_fixed(em)
         
-        # apply the scale: shows the result, writes nothing
-        self.panel.add_child(gui.Label("3. Apply the scale"))
-        self.apply_button = gui.Button("Apply scale")
-        self.apply_button.set_on_clicked(self.apply)
-        self.panel.add_child(self.apply_button)
+        # the resulting scale the measurements give (median over them), just a label
+        self.panel.add_child(gui.Label("3. Scale"))
         self.scale_label = gui.Label("")
         self.panel.add_child(self.scale_label)
 
         self.panel.add_fixed(em)
 
-        # measure tool: a second, independent distance to compare against a tape measure
-        self.panel.add_child(gui.Label("4. Check"))
-        self.panel.add_child(gui.Label("Shift + left click 2 more points\nwhose real distance you know."))
-        self.measure_label = gui.Label("")
-        self.measure_label.text_color = gui.Color(*MEASURE_COLOR)
-        self.panel.add_child(self.measure_label)
-
-        self.panel.add_fixed(em)
-
         # save the scaled files
-        self.panel.add_child(gui.Label("5. Save"))
+        self.panel.add_child(gui.Label("4. Save"))
         self.save_button = gui.Button("Save")
         self.save_button.set_on_clicked(self.save)
         self.panel.add_child(self.save_button)
@@ -189,49 +176,50 @@ class ScalePicker(CloudViewer):
 
         self.panel.add_fixed(em)
 
-        # undo button, for both the picks and the measurements
+        # undo button, for the points being picked
         self.undo_button = gui.Button("Undo last pick")
         self.undo_button.set_on_clicked(self.undo)
         self.panel.add_child(self.undo_button)
 
     def refresh(self, status=""):
-        # update the panel text to match the current picks
+        # update the panel text to match the current picks and measurements
+        pairs = self.references.get_pairs()
         
         # step 1 pick labels
         for i, label in enumerate(self.pick_labels):
             label.text = f"Point {PICK_NAMES[i]}: {self.picks.describe(i)}" # keypoint #, your own point, or not picked yet
                 
-        # step 1 case after 2 picks, distance in cloud
+        # step 1 case after 2 picks: distance in cloud, and what the current scale says that is in meters
+        # (compare that against a distance you measured to check the scale)
         if len(self.picks) == 2:
-            self.cloud_dist_label.text = f"Distance in the cloud: {self.picks.distance():.4f} units"
+            text = f"Distance in the cloud: {self.picks.distance():.4f} units\n"
+            
+            # what the distance between the picks are at the current scale
+            if self.scale is None:
+                text += "At the current scale: no scale yet"
+            else:
+                text += f"At the current scale: {self.picks.distance() * self.scale:.3f} m"
+            self.cloud_dist_label.text = text
         else:
-            self.cloud_dist_label.text = "Distance in the cloud: -"
+            self.cloud_dist_label.text = "Distance in the cloud: -\nAt the current scale: -"
             
         # undo button only useful if there something to undo, distable otherwise
-        self.undo_button.enabled = len(self.picks) > 0 or len(self.measure) > 0
+        self.undo_button.enabled = len(self.picks) > 0
         
-        # step 4 measurement labels
-        if self.scale is None: # can't convert to meters without a scale
-            self.measure_label.text = "Measured: apply the scale first"
-        elif len(self.measure) < 2: # need more measurement points
-            self.measure_label.text = f"Measured: pick {2 - len(self.measure)} more point(s)"
-        else: # have the 2 measurement points
-            meters = self.measure.distance() * self.scale
-            self.measure_label.text = f"Measured M1 to M2: {meters:.3f} m"
+        # can add a measurement once there are 2 picks
+        self.add_button.enabled = len(self.picks) == 2
             
-        # scale sanity check
+        # step 3 scale: median over the measurements, plus a sanity check on the size of the room
         if self.scale is None:
-            self.scale_label.text = "Scale: not applied yet\n"
-        else: # sanity check around size of room
+            self.scale_label.text = "Scale: no measurements yet\n\n"
+        else:
             w, h, d = self.extent * self.scale
             self.scale_label.text = (f"Scale: {self.scale:.4f} m per unit\n"
+                                     f"(median of {len(pairs)} measurement{'s' if len(pairs) > 1 else ''})\n"
                                      f"Cloud spans about {w:.2f} x {h:.2f} x {d:.2f} m")
             
         # can save once there is a scale
         self.save_button.enabled = self.scale is not None
-        
-        # can apply picks once there are 2 picks
-        self.apply_button.enabled = len(self.picks) == 2
         
         # status line at the bottom of the panel
         self.status.text = status
@@ -250,13 +238,9 @@ class ScalePicker(CloudViewer):
         if position is None:
             return self.refresh("Nothing there. Click on the cloud.")
 
-        # case: picks are measurement picks since scale is already applied
-        if self.scale is not None:
-            return self.add_measure_point(position, shown, kp)
-        
-        # case: trying to add more than 2 points when scale has not been applied
+        # case: trying to pick more than 2 points
         if len(self.picks) == 2:
-            return self.refresh("Already 2 points. Apply the scale, or undo to change one.")
+            return self.refresh("Already 2 points. Add the\nmeasurement, or undo to change one.")
 
         # case: same scale point chosen
         if self.picks.contains(position):
@@ -264,61 +248,38 @@ class ScalePicker(CloudViewer):
 
         # add to picks, mark it in the 3D view, and update the panel
         self.picks.add(position, shown, kp) # kp is -1 if clicked on own point
-        self.references = Measurements()
-        self.refresh()
-
-    def add_measure_point(self, position, shown, kp):
-        # record a measurement pick
-        if len(self.measure) == 2: # a third click starts a new measurement
-            self.measure.clear()
-        if self.measure.contains(position):
-            return self.refresh("That is the same point as M1. Pick a different one.")
-        
-        # add to measure points, mark it in the 3D view, and update the panel with meter measurements
-        self.measure.add(position, shown, kp)
-        if len(self.measure) == 2:
-            print(f"measured M1 to M2: {self.measure.distance() * self.scale:.4f} m")
         self.refresh()
 
     def undo(self):
-        if self.measure: # measurement picks come last, so they are undone first
-            self.measure.remove_last()
-            return self.refresh()
-        
         if not self.picks:
             return
-        
         self.picks.remove_last()
-        self.references = Measurements() # the applied scale no longer matches the picks
         self.refresh()
 
-    def apply(self):
-        # when apply scale button is clicked
+    def add_measurement(self):
+        # when the add measurement button is clicked
         real_dist = self.real_dist.double_value
         if len(self.picks) != 2:
             return self.refresh("Pick 2 points first.")
         if real_dist <= 0:
             return self.refresh("Type the real distance first.")
 
-        # one reference pair: its keypoint numbers (-1 = own point), real distance and cloud distance
+        # one measured pair: its keypoint numbers (-1 = own point), real distance, cloud distance and positions
         (a, kp_a), (b, kp_b) = self.picks
-        cloud_dist = float(np.linalg.norm(a - b)) # distance in VGGT's arbitrary units
-        self.references = Measurements()
+        if self.references.has_pair(kp_a, kp_b, a, b):
+            return self.refresh("That pair is already measured.")
+        cloud_dist = self.picks.distance() # distance in VGGT's arbitrary units
         self.references.add(kp_a, kp_b, real_dist, cloud_dist, a, b)
-        print(f"cloud distance: {cloud_dist:.4f} units  ->  real distance: {real_dist:.4f} m")
-        print(f"scale factor: {self.scale:.4f} m per unit")
-        self.refresh("Scale applied. Check it with a\nmeasurement, or press Save.")
 
-    def on_dist_changed(self, value):
-        # a scale already on screen was computed from the old distance: make the user apply again
-        if self.scale is not None and value != self.references.get_pairs()[0]["real"]:
-            self.references = Measurements()
-            self.refresh("Distance changed. Apply the scale again.")
+        # ready for the next pair: clear A and B and the distance box
+        self.picks.clear()
+        self.real_dist.double_value = 0
+        self.refresh("Measurement added. Pick 2 more\npoints to add another, or Save.")
 
     def save(self):
         if self.scale is None:
-            return self.refresh("Apply the scale first.")
-        save_scaled(self.out_dir, self.pcd, self.kps, self.picks.points, self.references)
+            return self.refresh("Add a measurement first.")
+        save_scaled(self.out_dir, self.pcd, self.references)
         self.saved = True
         self.refresh(f"Saved to {self.out_dir}.\nYou can close the window.")
 
