@@ -159,8 +159,14 @@ class ScalePicker(CloudViewer):
 
         self.panel.add_fixed(em)
         
-        # the resulting scale the measurements give (median over them), just a label
-        self.panel.add_child(gui.Label("3. Scale"))
+        # the measurements added so far, and the resulting scale they give (median over them)
+        self.panel.add_child(gui.Label("3. Measurements\n(points: real m -> m per unit)"))
+        self.pair_list = gui.ListView() # one row per measurement. Click a row to select it
+        self.pair_list.set_max_visible_items(5)
+        self.panel.add_child(self.pair_list)
+        self.remove_button = gui.Button("Remove selected measurement")
+        self.remove_button.set_on_clicked(self.remove_measurement) # callack runs when the remove measurement button is clicked
+        self.panel.add_child(self.remove_button)
         self.scale_label = gui.Label("")
         self.panel.add_child(self.scale_label)
 
@@ -209,14 +215,28 @@ class ScalePicker(CloudViewer):
         # can add a measurement once there are 2 picks
         self.add_button.enabled = len(self.picks) == 2
             
+        # step 3 list of measurements, one row each. "!" marks the ones far from the median
+        outliers = self.references.get_outliers()
+        rows = []
+        for i, p in enumerate(pairs):
+            mark = " !" if i in outliers else ""
+            rows.append(f"{i + 1}. {point_name(p['a'])} - {point_name(p['b'])}: {p['real']:.3f} -> {p['ratio']:.4f}{mark}")
+        self.pair_list.set_items(rows)
+        self.remove_button.enabled = len(pairs) > 0
+
         # step 3 scale: median over the measurements, plus a sanity check on the size of the room
         if self.scale is None:
             self.scale_label.text = "Scale: no measurements yet\n\n"
         else:
             w, h, d = self.extent * self.scale
-            self.scale_label.text = (f"Scale: {self.scale:.4f} m per unit\n"
-                                     f"(median of {len(pairs)} measurement{'s' if len(pairs) > 1 else ''})\n"
-                                     f"Cloud spans about {w:.2f} x {h:.2f} x {d:.2f} m")
+            text = (f"Scale: {self.scale:.4f} m per unit\n"
+                    f"(median of {len(pairs)} measurement{'s' if len(pairs) > 1 else ''})\n"
+                    f"Cloud spans about {w:.2f} x {h:.2f} x {d:.2f} m")
+            if len(outliers) == len(pairs): # only happens with 2 measurements: the median is halfway between them
+                text += "\n! The 2 measurements disagree by more than 10%. Add a third to see which is off."
+            elif outliers:
+                text += "\n! = more than 10% from the median. Check it, or remove it."
+            self.scale_label.text = text
             
         # can save once there is a scale
         self.save_button.enabled = self.scale is not None
@@ -275,6 +295,14 @@ class ScalePicker(CloudViewer):
         self.picks.clear()
         self.real_dist.double_value = 0
         self.refresh("Measurement added. Pick 2 more\npoints to add another, or Save.")
+
+    def remove_measurement(self):
+        # when the remove button is clicked: remove the measurement selected in the list
+        i = self.pair_list.selected_index
+        if not 0 <= i < len(self.references.get_pairs()):
+            return self.refresh("Click a measurement in the list first.")
+        self.references.remove(i)
+        self.refresh(f"Removed measurement {i + 1}.")
 
     def save(self):
         if self.scale is None:
