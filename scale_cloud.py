@@ -1,26 +1,32 @@
-"""Recover metric scale for a VGGT reconstruction using two points a known distance apart.
+"""Recover metric scale for a VGGT reconstruction from pairs of points a known distance apart.
 
 Usage:
     python scale_cloud.py scene/output
 
 The window shows the point cloud plus the numbered keypoints from find_keypoints.py
 (yellow = weak, red = strong). In the window:
-    shift + left click   pick a point (pick exactly 2)
+    shift + left click   pick a point (2 at a time)
                          - click on or near a keypoint ball to use that keypoint
                          - click anywhere else on the cloud to use your own point
     drag / scroll        rotate / zoom (ctrl + drag to pan)
     W/S, A/D, E/Q        move forward/back, left/right, up/down   (click the 3D view first)
     arrow keys           rotate the view
     R                    reset the view
-Then type the real distance between the two points into the panel on the right and press
-"Apply scale" to see the scale. To check it, shift + left click 2 more points whose real distance
-you also know: the panel shows the distance between them in meters. If it looks right, press
-"Save"; nothing is written before that.
+
+To add a measurement: pick 2 points, type the real distance between them into the panel on the
+right, and press "Add measurement". Repeat for as many pairs as you like. Each pair gives its own
+scale (real distance / cloud distance), and the scale used is the MEDIAN of them (measurements.py),
+so one bad measurement doesn't spoil it. Pairs that disagree with the median by more than 10% are
+marked with "!", and any pair can be selected in the list and removed.
+
+Once there is a scale, picking 2 points also shows what distance the scale predicts between them,
+which is a way to check the scale against something you measured. "Save" writes the files;
+nothing is written before that.
 
 Writes (in the same folder):
     points_metric.ply      point cloud in meters
     cameras_metric.npz     cameras in meters
-    measurements.json      the scale factor, plus the measured pair it came from: the two points
+    measurements.json      the scale factor, plus every measured pair it came from: the two points
                            (keypoint numbers and 3D positions), their real and cloud distances
 
 The window is the CloudViewer from view_ply.py, which also works out what was clicked;
