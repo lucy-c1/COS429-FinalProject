@@ -4,7 +4,8 @@ Usage: python make_topdown.py scene/output
 
 Shift + left click 3 spread-out floor points, then use the side panel.
 The floor points should form a triangle. Use Undo to change a point.
-Writes topdown.png in the same folder. Original files are left alone.
+Writes topdown.png, points_leveled.ply, and centers_leveled.npy in the same folder.
+The leveled exports keep the full 3D scene before height filtering. Originals are left alone.
 
 Uses the scale in measurements.json if available, otherwise stays in VGGT units.
 """
@@ -221,6 +222,9 @@ class TopdownViewer(CloudViewer):
             if len(self.points) != 3:
                 return self.refresh("Pick 3 floor points first.")
             xyz, centers = align_floor(self.xyz, self.centers, self.floor_points())
+            # keep the whole leveled cloud for box fitting, before the height slice
+            leveled = o3d.geometry.PointCloud(self.pcd)
+            leveled.points = o3d.utility.Vector3dVector(xyz)
             bottom, top = [edit.double_value for edit in self.height_inputs]
             if not np.isfinite([bottom, top]).all() or not 0 <= bottom < top:
                 return self.refresh("Max height must exceed min height.")
@@ -229,13 +233,16 @@ class TopdownViewer(CloudViewer):
                 return self.refresh("No points in this slice.\nAdjust the heights or floor picks.")
             path = os.path.join(self.out_dir, "topdown.png")
             image = save_map(path, xyz, centers, self.unit)
+            if not o3d.io.write_point_cloud(os.path.join(self.out_dir, "points_leveled.ply"), leveled):
+                raise OSError("Could not save the leveled cloud.")
+            np.save(os.path.join(self.out_dir, "centers_leveled.npy"), centers)
             # preview exactly what was saved, rather than opening another window
             rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             self.preview.update_image(o3d.geometry.Image(np.ascontiguousarray(rgb)))
             self.map_mode = True
             self.widget.visible = False
             self.preview.visible = True
-            self.refresh("Saved topdown.png.\nBack to 3D lets you change picks.")
+            self.refresh("Saved map, leveled cloud,\nand leveled camera centers.")
             print(f"wrote {path}")
         except (ValueError, OSError, RuntimeError) as error:
             self.refresh(str(error))
