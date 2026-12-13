@@ -45,6 +45,7 @@ KEYPOINT_SIZE = 0.005 # keypoint ball radius, as a fraction of the scene size
 SNAP_RADIUS = 2.0 # a click within this many ball radii of a keypoint (on screen) selects it
 CLICK_SLACK = 8 # how many pixels a click may miss a point / keypoint by and still count
 PICK_SIZE = 1.5 # radius of a picked point's ball, in keypoint ball radii (bigger, so it wraps a picked keypoint)
+LINE_COLOR = [1.0, 0.5, 0.0] # the line between 2 picked points is orange
 PANEL_WIDTH = 20 # width of the side panel, in font sizes
 
 MEASURE_NAMES = ["P1", "P2"] # the 2 points picked with --measure
@@ -80,6 +81,7 @@ class PickedPoints:
         self.colors = colors # color of each ball
         self.points = [] # up to 2 entries of (3D position, keypoint number or -1 for your own point)
         self.labels = [] # the labels drawn in the 3D view
+        self.shown = [] # where each point is drawn on screen (y and z flipped) as opposed to as opposed to where it actually is in the cloud, for the line between a pair
 
     # these let the object be used like the list of points: len(picks), picks[0], for position, kp in picks
     def __len__(self):
@@ -97,8 +99,15 @@ class PickedPoints:
         self.points.append((position, kp))
         self.viewer.add_ball(f"{self.prefix}_{i}", shown, PICK_SIZE * self.viewer.radius, self.colors[i])
         self.labels.append(self.viewer.widget.add_3d_label(shown, self.names[i]))
+        self.shown.append(shown)
+        # a pair of points (ex: A and B): once the second is picked, draw a line between the two
+        if len(self.points) == 2:
+            self.viewer.add_line(f"{self.prefix}_line", self.shown[0], self.shown[1], LINE_COLOR)
 
     def remove_last(self):
+        if len(self.points) == 2:
+            self.viewer.widget.scene.remove_geometry(f"{self.prefix}_line") # the line needs both points
+        self.shown.pop()
         self.points.pop()
         self.viewer.widget.scene.remove_geometry(f"{self.prefix}_{len(self.points)}")
         self.viewer.widget.remove_3d_label(self.labels.pop())
@@ -208,6 +217,21 @@ class CloudViewer:
         
         # add ball to scene
         self.widget.scene.add_geometry(name, ball, mat)
+
+    def add_line(self, name, start, end, color):
+        # geometry: one straight line from start to end (both in display coords)
+        line = o3d.geometry.LineSet()
+        line.points = o3d.utility.Vector3dVector(np.array([start, end]))
+        line.lines = o3d.utility.Vector2iVector([[0, 1]])
+
+        # material: unlit line, so the whole line is exactly `color`
+        mat = rendering.MaterialRecord()
+        mat.shader = "unlitLine"
+        mat.line_width = 10 * self.window.scaling # in pixels
+        mat.base_color = [*color, 1.0]
+
+        # add line to scene
+        self.widget.scene.add_geometry(name, line, mat)
 
     def reset_view(self):
         # puts the camera back at a starting view that shows the whole cloud

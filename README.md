@@ -50,15 +50,19 @@ If the keys do nothing, click the 3D view once first. Keypoints show up as numbe
 
 ### Scaling the cloud
 
-`scale_cloud.py` opens the viewer with a panel on the right. The panel walks through 5 steps:
+`scale_cloud.py` opens the viewer with a panel on the right. The scale comes from one or more measurements, each a pair of points whose real distance you know:
 
-1. **Pick 2 points** whose real distance you know, with shift + left click. Clicking on or near a keypoint ball uses that keypoint; clicking anywhere else on the cloud uses your own point. The picks are marked A and B.
-2. **Type the real distance** between them, in meters.
-3. Press **Apply scale**. The panel shows the scale (meters per VGGT unit) and roughly how big the cloud is in meters at that scale. Nothing is written yet.
-4. **Check it** (optional): shift + left click 2 more points whose real distance you also know. The panel shows the distance between them (M1 to M2) in meters, to compare against your own measurement. A third click starts a new measurement.
-5. Press **Save**, then close the window.
+1. **Pick 2 points** with shift + left click. Clicking on or near a keypoint ball uses that keypoint; clicking anywhere else on the cloud uses your own point. The picks are marked A and B.
+2. **Type the real distance** between them, in meters, and press **Add measurement**. The pair is added to the list and drawn as a numbered line, and A and B are cleared for the next pair.
+3. **Repeat** for as many pairs as you like. Each pair gives its own scale (real distance / cloud distance), and the scale used is the **median** of them, so one bad measurement doesn't spoil it. The panel shows the scale and roughly how big the cloud is in meters at that scale.
+4. Press **Save**, then close the window. Nothing is written before that.
 
-"Undo last pick" removes the most recent point (a check point first, then B, then A). Changing the picks or the distance after applying clears the scale, so apply again before saving.
+Checking the measurements:
+
+- A pair marked with `!` in the list is more than 10% away from the median. Click it in the list and press "Remove selected measurement" to drop it. This needs at least 3 measurements to single one out; with 2 that disagree, the panel says so.
+- Once there is a scale, picking 2 points also shows "At the current scale: ... m", the distance the scale predicts between them. Compare it with a distance you measured, without adding it.
+
+"Undo last pick" removes the last of the points being picked (B, then A).
 
 Saving writes these into `scene/output`:
 
@@ -66,9 +70,9 @@ Saving writes these into `scene/output`:
 |---|---|
 | `points_metric.ply` | point cloud in meters |
 | `cameras_metric.npz` | cameras in meters |
-| `measurements.json` | the scale factor, plus the pair it came from: keypoint numbers (-1 = your own point), 3D positions, real distance and cloud distance |
+| `measurements.json` | the scale factor, plus every pair it came from: keypoint numbers (-1 = your own point), 3D positions, real distance and cloud distance |
 
-For a more reliable scale, pick points that are far apart, and prefer keypoints over your own points.
+For a more reliable scale, pick points that are far apart, prefer keypoints over your own points, and spread the pairs across different parts and directions of the room.
 
 ### Measuring distances
 
