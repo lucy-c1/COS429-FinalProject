@@ -6,6 +6,7 @@ Shift + left click 3 spread-out floor points, then use the side panel.
 The floor points should form a triangle. Use Undo to change a point.
 Writes topdown.png, points_leveled.ply, and centers_leveled.npy in the same folder.
 The leveled exports keep the full 3D scene before height filtering. Originals are left alone.
+With a scale, the floor is re-fit to all the points near it after the 3 clicks (see flatten_floor).
 
 Uses the scale in measurements.json if available, otherwise stays in VGGT units.
 """
@@ -69,6 +70,40 @@ def align_floor(xyz, centers, floor):
         z = -z # cameras should be above the floor
     rotation = np.array([x, np.cross(z, x), z])
     return (xyz - a) @ rotation.T, (centers - a) @ rotation.T
+
+def flatten_floor(pts, centers, band=0.15, keep=0.04, rounds=4):
+    """Correct small errors in the floor: the floor plane came from 3 clicked points, so it can be a few
+    cm off or slightly tilted when only points within floor_tol in fit_box.py only counts as floor.
+
+    Fits a plane z = a*x + b*y + c to the points near z = 0 and subtracts it, so the floor really is z = 0.
+    The camera centers get the same correction. band and keep are in meters, so only use this on a scaled cloud.
+    Returns the corrected points and centers, the tilt (deg) and offset (m).
+    """
+    pts = pts.copy() # the point cloud
+    z0 = pts[:, 2].copy() # z of every point = height above the floor
+    near_mask = np.abs(z0) < band # candidates, within 15cm of the clicked floor
+    
+    if near_mask.sum() < 100:
+        return pts, centers, 0.0, 0.0 # too few points near the floor to say anything
+    
+    # plane is z = ax + by + c so we want [x, y, 1] * [a, b, c] = a*x + b*y + c*1
+    # we are trying to find a, b, c 
+    xy1 = np.c_[pts[:, :2], np.ones(len(pts))]
+    coef = np.array([0.0, 0.0, np.median(z0[near_mask])]) # start guess as plane with no tilt at median near floor height
+    for _ in range(rounds):
+        # picks out the points to use for the next plane fit: points that are near the clicked floor
+        # AND within keep/4cm of the current plane guess so that things that aren't floor 
+        close = near_mask & (np.abs(z0 - xy1 @ coef) < keep) # xy1 @ coef = plane's z, z0 - xy1 @ coef = how far each point is above the plane
+        if close.sum() < 100:
+            break
+        # finds coef that makes xy1[close] @ coef ≈ z0[close], as close as possible like chair leg is not included
+        # new plane is at least as good as the old one (since previous guess is one of the planes being searched over)! 
+        coef, *_ = np.linalg.lstsq(xy1[close], z0[close], rcond=None)
+    pts[:, 2] = z0 - xy1 @ coef # corrects every point's height in the cloud with its height above the fitted floor
+    tilt = np.degrees(np.arctan(np.hypot(coef[0], coef[1])))
+    centers = centers.copy()
+    centers[:, 2] -= np.c_[centers[:, :2], np.ones(len(centers))] @ coef # same correction for the camera path
+    return pts, centers, float(tilt), float(coef[2])
 
 # ----------------------------------------------------------------------------------------------------
 
@@ -222,6 +257,12 @@ class TopdownViewer(CloudViewer):
             if len(self.points) != 3:
                 return self.refresh("Pick 3 floor points first.")
             xyz, centers = align_floor(self.xyz, self.centers, self.floor_points())
+            # 3 clicks can leave the floor a little tilted, so refit it to all the points near it
+            correction = ""
+            if self.unit == "meters": # the thresholds are in meters
+                xyz, centers, tilt, offset = flatten_floor(xyz, centers)
+                correction = f"\nFloor correction: tilt {tilt:.1f} deg,\noffset {offset*100:+.1f} cm."
+                print(f"floor correction: tilt {tilt:.1f} deg, offset {offset*100:+.1f} cm (how far the picked floor was off)")
             # keep the whole leveled cloud for box fitting, before the height slice
             leveled = o3d.geometry.PointCloud(self.pcd)
             leveled.points = o3d.utility.Vector3dVector(xyz)
@@ -242,7 +283,7 @@ class TopdownViewer(CloudViewer):
             self.map_mode = True
             self.widget.visible = False
             self.preview.visible = True
-            self.refresh("Saved map, leveled cloud,\nand leveled camera centers.")
+            self.refresh("Saved map, leveled cloud,\nand leveled camera centers." + correction)
             print(f"wrote {path}")
         except (ValueError, OSError, RuntimeError) as error:
             self.refresh(str(error))
