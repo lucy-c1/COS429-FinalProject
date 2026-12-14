@@ -2,6 +2,7 @@
 
 Usage:
     python scale_cloud.py scene/output
+    python scale_cloud.py scene/output --load    # start from the measurements saved last time
 
 The window shows the point cloud plus the numbered keypoints from find_keypoints.py
 (yellow = weak, red = strong). In the window:
@@ -57,7 +58,35 @@ def parse_args():
     p.add_argument("out_dir", help="folder containing points.ply and cameras.npz from run_vggt.py")
     p.add_argument("--no_keypoints", action="store_true",
                    help="don't show the keypoints from find_keypoints.py")
+    p.add_argument("--load", action="store_true",
+                   help="start from the measurements saved in measurements.json by an earlier Save")
     return p.parse_args()
+
+
+def load_measurements(out_dir, kps):
+    """Read the measurements an earlier Save wrote to measurements.json (for --load).
+
+    Returns None if there is no measurements.json yet, so the window starts empty as without --load.
+    Stops with an error if a saved keypoint is no longer where it was, which happens when
+    find_keypoints.py / run.sh ran again after the save and renumbered the keypoints.
+    """
+    path = os.path.join(out_dir, "measurements.json")
+    if not os.path.exists(path):
+        print(f"--load: no {path} yet -> starting with no measurements")
+        return None
+    references = Measurements.load(path)
+    kp_xyz = np.asarray(kps.points) if kps is not None else np.zeros((0, 3))
+    for p in references.get_pairs():
+        for kp, xyz in [(p.get("a"), p.get("a_xyz")), (p.get("b"), p.get("b_xyz"))]:
+            if xyz is None:
+                raise SystemExit(f"--load: {path} has no point positions, so it can't be loaded.")
+            if kp >= 0 and kps is None:
+                raise SystemExit(f"--load: {path} uses keypoints, so it can't be loaded with --no_keypoints.")
+            if kp >= 0 and (kp >= len(kp_xyz) or not np.allclose(kp_xyz[kp], xyz, atol=1e-4)):
+                raise SystemExit(f"--load: keypoint #{kp} in {path} doesn't match keypoints.ply. "
+                                 f"The keypoints have changed since it was saved; run without --load.")
+    print(f"loaded {len(references.get_pairs())} measurements from {path}")
+    return references
 
 def scale_cameras(cams, scale):
     # scale camera data into meters
@@ -104,13 +133,13 @@ def save_scaled(out_dir, pcd, references):
 class ScalePicker(CloudViewer):
     """The viewer from view_ply.py, plus a panel on the right for the picks and the distance."""
 
-    def __init__(self, out_dir, pcd, kps):
+    def __init__(self, out_dir, pcd, kps, references=None):
         super().__init__(pcd, kps, title="Scale the cloud")
         self.out_dir = out_dir
         # the 2 points A and B being picked right now: entries of (3D position in VGGT units, keypoint number or -1)
         self.picks = PickedPoints(self, "pick", PICK_NAMES, PICK_COLORS)
-        # every measurement added so far. The scale is the median over them (see measurements.py)
-        self.references = Measurements()
+        # every measurement added so far (or loaded with --load). The scale is the median over them (see measurements.py)
+        self.references = references if references is not None else Measurements()
         self.pair_labels = [] # the "1", "2", ... labels drawn in the 3D view, one per measurement
         self.saved = False # set once the user saves
 
@@ -121,6 +150,7 @@ class ScalePicker(CloudViewer):
         self.widget.set_on_mouse(self.on_mouse) # callback that runs for every mouse event over it:
                                                 # ex: button presses, releases, drags, etc...
         self.build_panel()
+        self.draw_measurements() # draws any loaded measurements (nothing for a fresh start)
         self.refresh()
 
     # sync self.scale with self.references.get_scale()
@@ -353,8 +383,10 @@ def main():
     elif not args.no_keypoints:
         print(f"no {kp_path} (run find_keypoints.py to get keypoints) -> picking on the cloud only")
 
+    references = load_measurements(args.out_dir, kps) if args.load else None
+
     gui.Application.instance.initialize()
-    picker = ScalePicker(args.out_dir, pcd, kps)
+    picker = ScalePicker(args.out_dir, pcd, kps, references)
     gui.Application.instance.run()      # blocks until the window is closed
 
     if not picker.saved:
