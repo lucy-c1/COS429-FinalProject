@@ -29,6 +29,8 @@ To run the files:
 5. Run `python find_keypoints.py scene/output` to find keypoints. View them on the cloud with `python view_ply.py scene/output/points.ply scene/output/keypoints.ply`
 6. Run `python scale_cloud.py scene/output` to scale the cloud to meters (see "Scaling the cloud" below)
 7. Run `python view_ply.py scene/output/points_metric.ply scene/output/keypoints.ply --measure` to view the scaled cloud and measure real distances in it (see "Measuring distances" below)
+8. Run `python make_topdown.py scene/output` to pick the floor (shift + left click 3 floor points) and make the top-down map. This also writes the leveled cloud `points_leveled.ply` and camera positions `centers_leveled.npy`
+9. Run `python fit_box.py scene/output --box 0.6 0.4 0.5` to find where a box of that width, depth and height (meters) fits on the floor (see "Fitting a box" below)
 
 Steps 1-5 can be run in one go with `./run.sh <video file> <num frames>` (run `chmod +x run.sh` first).
 
@@ -81,3 +83,30 @@ Adding `--measure` to `view_ply.py` opens a panel on the right for measuring. Th
 Shift + left click 2 points (on or near a keypoint ball, or anywhere on the cloud) and the panel shows the distance between them. A third click starts a new measurement, and "Undo last pick" removes the last point. Nothing is written.
 
 Distances are in meters when the folder has been through `scale_cloud.py` (it reads the scale from `measurements.json`, which is also how `keypoints.ply` gets lined up with the scaled cloud). Without that, `--measure` still works but shows distances in VGGT units.
+
+### Fitting a box
+
+`fit_box.py` answers "where on the floor does a box of this size fit?". It needs the cloud in meters (`scale_cloud.py`, saved) and leveled (`make_topdown.py`), in that order.
+
+```
+python fit_box.py scene/output --box 0.6 0.4 0.5     # width depth height, in meters
+```
+
+It prints whether the box fits and how much floor it fits on, and writes `scene/output/fit_<W>x<D>x<H>.png`, a top-down map:
+
+| Color | Meaning |
+|---|---|
+| photo colors | what is there, seen from above |
+| white | never seen by the camera |
+| green | places the CENTER of the box can go (at some rotation) |
+| orange line | camera path |
+
+How it decides:
+
+1. The floor is cut into 2 cm cells.
+2. A cell is free if floor was seen there and nothing sits above it between 5 cm and the box height. Things higher than the box (a tabletop) don't block it. Cells where no floor was seen count as not free: never seen is not the same as empty.
+3. The box footprint is tried at every position and every 15 degrees of rotation. A position is valid only if every cell under the box is free.
+
+The floor from `make_topdown.py` comes from 3 clicks, so it can be a few cm off. `fit_box.py` re-fits the floor to all the points near it first and prints the correction ("floor correction: tilt ... deg, offset ... cm"). A large correction (several degrees) means the floor picks were bad: pick them again.
+
+Useful flags: `--cell` (cell size), `--floor_tol` (how close to the floor counts as floor, default 3 cm), `--min_obstacle` (lowest thing that blocks the box, default 5 cm), `--angle_step` (rotation step), `--view_top` (the picture only shows points below this height, default 1.8 m, so the ceiling is hidden).
