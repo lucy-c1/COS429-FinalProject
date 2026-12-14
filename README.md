@@ -98,13 +98,15 @@ It prints whether the box fits and how much floor it fits on, and writes `scene/
 |---|---|
 | photo colors | what is there, seen from above |
 | white | never seen by the camera |
-| green | places the CENTER of the box can go (at some rotation) |
+| light blue | floor the camera did not see but that is assumed free: no obstacle there, and surrounded by seen free floor. Usually the floor under the person filming |
+| green | places the CENTER of the box can go (at some rotation), on floor that was seen |
+| yellow | places the center can go only if the light blue floor really is free |
 | orange line | camera path |
 
 How it decides:
 
 1. The floor is cut into 2 cm cells.
-2. A cell is free if floor was seen there and nothing sits above it between 5 cm and the box height. Things higher than the box (a tabletop) don't block it. Cells where no floor was seen count as not free: never seen is not the same as empty.
+2. A cell is free if floor was seen there and nothing sits above it between 5 cm and the box height. Things higher than the box (a tabletop) don't block it. Cells with no floor points but also no obstacle are "weak". Like hysteresis in Canny edge detection, a patch of weak cells is assumed free only if it is surrounded by seen free floor (at least 80% of its edge touches it), which is usually the floor under the person filming. Assumed cells are drawn light blue. Other weak patches, like unseen floor next to furniture or outside the room, count as not free.
 3. The box footprint is tried at every position and every 15 degrees of rotation. A position is valid only if every cell under the box is free.
 
 The floor from `make_topdown.py` comes from 3 clicks, so it can be a few cm off. `fit_box.py` re-fits the floor to all the points near it first and prints the correction ("floor correction: tilt ... deg, offset ... cm"). A large correction (several degrees) means the floor picks were bad: pick them again.

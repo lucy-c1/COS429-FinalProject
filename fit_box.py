@@ -10,15 +10,20 @@ Reads:  points_leveled.ply (z = height above floor, m), centers_leveled.npy (cam
 Writes: fit_<W>x<D>x<H>.png   top-down map:
             white  = no data (never seen)
             photo colors = what's there, seen from above
-            green  = valid CENTER positions for the box (at some rotation)
+            light blue = floor never seen but ASSUMED free (see step 3 below)
+            green  = valid CENTER positions for the box (at some rotation), on floor that was seen
+            yellow = valid only if the assumed floor really is free
             orange line = camera path
 
 How it decides:
     1. the floor is cut into square cells (--cell, default 2 cm)
     2. a cell is FREE if floor was seen there (points near z = 0) and nothing sits above it between
        --min_obstacle and the box height. Things higher than the box (ex: a tabletop) don't block it.
-       Cells with no floor points are UNKNOWN, which counts as not free: never seen is not the same as empty
-    3. the box footprint is slid over the grid at every rotation (--angle_step): a position is valid
+    3. hysteresis, like Canny edges: seen free floor is STRONG, a cell with no floor points but also no
+       obstacle is WEAK (floor under the person filming). A patch of weak cells is ASSUMED free only if
+       it is surrounded by strong floor (at least 80% of its edge). Other weak patches, like unseen
+       floor next to furniture or outside the room, stay UNKNOWN and not free
+    4. the box footprint is slid over the grid at every rotation (--angle_step): a position is valid
        only if every cell under the footprint is free
 """
 
@@ -73,11 +78,13 @@ def disk(radius_cells):
 
 # ----------------------------------------------------------------------------------------------------
 
-def build_free_map(pts, cell, box_h, floor_tol, min_obstacle, fill):
+def build_free_map(pts, cell, box_h, floor_tol, min_obstacle, fill, surround=0.8):
     """Label each cell: free = floor seen AND nothing between min_obstacle and box_h.
 
-    Returns free, obstacle, floor_seen (bool grids) and grid info.
-    Cells with no floor points stay NOT free: unknown is not the same as empty.
+    assumed = hysteresis: patches of weak cells (no floor seen, no obstacle) that are surrounded by free floor.
+    They are treated as free, but kept separate.
+
+    Returns free, assumed, obstacle, floor_seen (bool grids) and grid info.
     """
     row, col, shape, origin = to_grid(pts, cell)
     z = pts[:, 2]
@@ -96,7 +103,27 @@ def build_free_map(pts, cell, box_h, floor_tol, min_obstacle, fill):
         floor_seen = cv2.morphologyEx(floor_seen, cv2.MORPH_CLOSE, disk(fill))
 
     free = (floor_seen == 1) & (obstacle == 0)
-    return free, obstacle.astype(bool), floor_seen.astype(bool), (shape, origin)
+
+    # weak cells: no floor seen, but nothing in the way either
+    weak = (floor_seen == 0) & (obstacle == 0)
+
+    # hysteresis: a patch of weak cells is assumed free only if it is surrounded by seen free floor,
+    # meaning at least `surround` of the patch's outer edge touches free floor (not obstacles or the map edge)
+    n, labels = cv2.connectedComponents(weak.astype(np.uint8), connectivity=4)
+    edge = np.zeros(n)                                # per patch: number of cell sides facing out of the patch
+    edge_free = np.zeros(n)                           # ... and how many of those face seen free floor
+    weak_pad = np.pad(weak, 1)                        # outside the map counts as not weak and not free
+    free_pad = np.pad(free, 1)
+    for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+        next_weak = weak_pad[1 + dr:1 + dr + shape[0], 1 + dc:1 + dc + shape[1]]
+        next_free = free_pad[1 + dr:1 + dr + shape[0], 1 + dc:1 + dc + shape[1]]
+        side = weak & ~next_weak
+        edge += np.bincount(labels[side], minlength=n)
+        edge_free += np.bincount(labels[side & next_free], minlength=n)
+    keep = edge_free >= surround * np.maximum(edge, 1)
+    keep[0] = False                                   # label 0 is "not weak"
+    assumed = keep[labels]
+    return free, assumed, obstacle.astype(bool), floor_seen.astype(bool), (shape, origin)
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -144,10 +171,13 @@ def topdown_colors(pts, rgb, shape, cell, top):
     return img
 
 
-def render(base, valid, cell, origin, centers=None, scale=3):
+def render(base, valid_seen, valid_assumed, assumed, cell, origin, centers=None, scale=3):
     img = base.copy()
-    green = np.array([60, 200, 60], np.uint8)          # BGR
-    img[valid] = (0.45 * img[valid] + 0.55 * green).astype(np.uint8)
+    img[assumed] = (255, 225, 190)                     # BGR light blue: floor assumed free
+    green = np.array([60, 200, 60], np.uint8)
+    yellow = np.array([0, 215, 255], np.uint8)
+    img[valid_seen] = (0.45 * img[valid_seen] + 0.55 * green).astype(np.uint8)
+    img[valid_assumed] = (0.45 * img[valid_assumed] + 0.55 * yellow).astype(np.uint8)
     img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
 
     # camera path (level-frame x, y -> picture pixels, same layout as to_grid)
@@ -198,27 +228,32 @@ def main():
     print(f"{len(pts):,} points, box {w} x {d} x {h} m")
 
     # occupancy grid
-    free, obstacle, floor_seen, (shape, origin) = build_free_map(
+    free, assumed, obstacle, floor_seen, (shape, origin) = build_free_map(
         pts, args.cell, h, args.floor_tol, args.min_obstacle, args.fill)
     cell_area = args.cell ** 2
-    print(f"floor seen: {floor_seen.sum() * cell_area:.2f} m^2, "
-          f"free for this box height: {free.sum() * cell_area:.2f} m^2")
+    print(f"floor seen: {floor_seen.sum() * cell_area:.2f} m^2, free for this box height: "
+          f"{free.sum() * cell_area:.2f} m^2, not seen but assumed free: {assumed.sum() * cell_area:.2f} m^2")
 
-    # placements
-    valid = find_placements(free, w, d, args.cell, args.angle_step)
+    # placements, first on seen floor only, then also counting the assumed floor
+    valid_seen = find_placements(free, w, d, args.cell, args.angle_step)
+    valid_all = find_placements(free | assumed, w, d, args.cell, args.angle_step)
+    valid_assumed = valid_all & ~valid_seen # valid in valid_all AND NOT valid in valid_seen
 
-    if not valid.any():
-        print("NO placement found: the box doesn't fit anywhere in the seen floor area.")
+    if not valid_all.any():
+        print("NO placement found: the box doesn't fit anywhere, even counting the assumed floor.")
     else:
-        print(f"FITS: {valid.sum() * cell_area:.2f} m^2 of valid center positions")
+        where = "on seen floor" if valid_seen.any() else "only using assumed floor"
+        print(f"FITS {where}: "
+              f"{valid_seen.sum() * cell_area:.2f} m^2 on seen floor, "
+              f"{valid_assumed.sum() * cell_area:.2f} m^2 more if the assumed floor is free")
 
     # picture
     base = topdown_colors(pts, rgb, shape, args.cell, args.view_top)
-    img = render(base, valid, args.cell, origin, centers)
+    img = render(base, valid_seen, valid_assumed, assumed, args.cell, origin, centers)
     out_png = os.path.join(args.out_dir, f"fit_{w}x{d}x{h}.png")
     if not cv2.imwrite(out_png, img):
         raise SystemExit(f"could not write {out_png}")
-    print(f"wrote {out_png}  (green = valid box centers, orange = camera path)")
+    print(f"wrote {out_png}  (green = valid box centers, yellow = valid only if the light blue assumed floor is free, orange = camera path)")
 
 
 if __name__ == "__main__":
