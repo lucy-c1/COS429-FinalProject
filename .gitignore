@@ -2,3 +2,7 @@ scene
 *.MOV
 .DS_Store
 __pycache__
+
+test_scenes/
+test_videos/
+test_data.zip

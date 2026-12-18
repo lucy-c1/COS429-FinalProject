@@ -66,6 +66,8 @@ Checking the measurements:
 
 "Undo last pick" removes the last of the points being picked (B, then A).
 
+To continue from an earlier session, run `python scale_cloud.py scene/output --load`. It starts with the measurements saved in `measurements.json`, so you can add, remove and save again. It stops with an error if the keypoints have changed since that save (for example after rerunning `run.sh`); run without `--load` then. If nothing has been saved yet, it starts empty, as without `--load`.
+
 Saving writes these into `scene/output`:
 
 | File | Contents |
